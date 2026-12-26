@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 /// An animation that can be applied to an element.
 #[derive(Clone)]
 pub struct Animation {
-    /// The amount of time for which this animation should run
+    /// A zero duration renders the final value once, or the initial value for a loop.
     pub duration: Duration,
     /// Whether to repeat this animation when it finishes
     pub oneshot: bool,
@@ -73,7 +73,7 @@ pub trait AnimationExt {
         }
     }
 
-    /// Render this component or element with a chain of animations
+    /// An empty chain renders the element unchanged.
     fn with_animations(
         self,
         id: impl Into<ElementId>,
@@ -158,6 +158,24 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
                 start: Instant::now(),
                 animation_ix: 0,
             });
+            if self.animations.is_empty() {
+                let mut element = self
+                    .element
+                    .take()
+                    .expect("layout runs once")
+                    .into_any_element();
+                return (
+                    (element.request_layout(window, cx), element),
+                    AnimationState {
+                        start: Instant::now(),
+                        animation_ix: 0,
+                    },
+                );
+            }
+            if state.animation_ix >= self.animations.len() {
+                state.animation_ix = 0;
+                state.start = Instant::now();
+            }
             let (animation_ix, delta, done) = if cx.reduce_motion() {
                 let animation_ix = self.animations.len() - 1;
                 let delta = if self.animations[animation_ix].oneshot {
@@ -169,11 +187,15 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
             } else {
                 let animation_ix = state.animation_ix;
 
-                let mut delta = state.start.elapsed().as_secs_f32()
-                    / self.animations[animation_ix].duration.as_secs_f32();
+                let animation = &self.animations[animation_ix];
+                let mut delta = if animation.duration.is_zero() {
+                    1.0
+                } else {
+                    state.start.elapsed().as_secs_f32() / animation.duration.as_secs_f32()
+                };
 
                 let mut done = false;
-                if delta > 1.0 {
+                if delta >= 1.0 {
                     if self.animations[animation_ix].oneshot {
                         if animation_ix >= self.animations.len() - 1 {
                             done = true;
@@ -184,6 +206,7 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
                         delta = 1.0;
                     } else {
                         delta %= 1.0;
+                        done = animation.duration.is_zero();
                     }
                 }
                 (animation_ix, delta, done)
@@ -300,6 +323,7 @@ mod tests {
     use super::*;
 
     struct AnimationTestView {
+        animation: Animation,
         rendered_deltas: Rc<RefCell<Vec<f32>>>,
     }
 
@@ -308,7 +332,7 @@ mod tests {
             let rendered_deltas = self.rendered_deltas.clone();
             div().size_full().child(div().with_animation(
                 "repeating-animation",
-                Animation::new(Duration::from_secs(1)).repeat(),
+                self.animation.clone(),
                 move |this, delta| {
                     rendered_deltas.borrow_mut().push(delta);
                     this
@@ -318,12 +342,16 @@ mod tests {
     }
 
     fn open_test_window(
+        animation: Animation,
         cx: &mut TestAppContext,
     ) -> (Rc<RefCell<Vec<f32>>>, WindowHandle<AnimationTestView>) {
         let rendered_deltas = Rc::new(RefCell::new(Vec::new()));
         let window = cx.open_window(size(px(100.), px(100.)), {
             let rendered_deltas = rendered_deltas.clone();
-            move |_, _| AnimationTestView { rendered_deltas }
+            move |_, _| AnimationTestView {
+                rendered_deltas,
+                animation,
+            }
         });
         cx.run_until_parked();
         (rendered_deltas, window)
@@ -362,8 +390,21 @@ mod tests {
     }
 
     #[gpui::test]
+    fn zero_duration_is_static(cx: &mut TestAppContext) {
+        for (animation, delta) in [
+            (Animation::new(Duration::ZERO), 1.0),
+            (Animation::new(Duration::ZERO).repeat(), 0.0),
+        ] {
+            let (values, window) = open_test_window(animation, cx);
+            assert_eq!(*values.borrow(), vec![delta]);
+            assert_eq!(simulate_next_frame(&window, cx), 0);
+        }
+    }
+
+    #[gpui::test]
     fn test_repeating_animation_schedules_animation_frames(cx: &mut TestAppContext) {
-        let (rendered_deltas, window) = open_test_window(cx);
+        let (rendered_deltas, window) =
+            open_test_window(Animation::new(Duration::from_secs(1)).repeat(), cx);
 
         assert_eq!(rendered_deltas.borrow().len(), 1);
 
@@ -376,7 +417,8 @@ mod tests {
     #[gpui::test]
     fn test_reduce_motion_renders_single_static_frame(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
-        let (rendered_deltas, window) = open_test_window(cx);
+        let (rendered_deltas, window) =
+            open_test_window(Animation::new(Duration::from_secs(1)).repeat(), cx);
 
         assert_eq!(*rendered_deltas.borrow(), vec![0.0]);
 
