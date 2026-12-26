@@ -1,8 +1,21 @@
 # Changelog
 
-All notable user-visible changes are recorded here.
+## Unreleased
 
-## [0.7.0] (unreleased)
+- Read the Wayland startup token once without modifying the host environment.
+  Exclude it from child commands launched by the Linux backend.
+- Release cancelled observers after dispatch, including callbacks that own
+  other subscriptions. Ignore stale window registrations after a view closes.
+- Fix repeated keys, reversed removal ranges, exact seeks, and iterator
+  exhaustion in SumTree and TreeMap.
+- Handle zero-duration and empty animation chains. Treat signed zero consistently
+  in pixel ordering and cache keys.
+- Bound the glyph raster cache, clear font caches after adding fonts, and skip
+  missing atlas tiles for the current frame.
+- Validate clipboard bitmap offsets on Windows and read file lists by handle.
+- Require serde_json 1.0.157 and url 2.5.9 or later.
+
+## [0.7.0] - 2026-11-27
 
 - Add horizontal uniform lists with known item widths, visible-range rendering,
   and indexed scrolling through the existing scroll handle.
