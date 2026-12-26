@@ -188,15 +188,17 @@ fn set_ime_cursor_rectangle_after_done(
 }
 
 fn take_startup_activation_token_from_environment() -> Option<String> {
-    let startup_activation_token = std::env::var(XDG_ACTIVATION_TOKEN_ENV_VAR)
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // The host may already have threads reading the environment. Claim the
+    // token once and strip it from child commands without mutating the host.
+    static CLAIMED: AtomicBool = AtomicBool::new(false);
+    if CLAIMED.swap(true, Ordering::Relaxed) {
+        return None;
+    }
+    std::env::var(XDG_ACTIVATION_TOKEN_ENV_VAR)
         .ok()
-        .filter(|token| !token.is_empty());
-    // The token must be removed from the environment so it isn't inherited by child
-    // processes we spawn, per the xdg-activation spec: https://wayland.app/protocols/xdg-activation-v1
-    // SAFETY: This runs during Wayland platform initialization before GPUI starts
-    // concurrent environment access or spawning child processes.
-    unsafe { std::env::remove_var(XDG_ACTIVATION_TOKEN_ENV_VAR) };
-    startup_activation_token
+        .filter(|token| !token.is_empty())
 }
 
 #[derive(Clone)]
@@ -2934,6 +2936,30 @@ mod tests {
 
     struct RegistryTestState;
     wayland_client::delegate_noop!(RegistryTestState: ignore wl_registry::WlRegistry);
+
+    #[test]
+    fn startup_token_is_claimed_once_without_mutating_the_host() {
+        const CHILD: &str = "GUIC_TEST_STARTUP_TOKEN";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("startup_token_is_claimed_once_without_mutating_the_host")
+                .env(CHILD, "1")
+                .env(XDG_ACTIVATION_TOKEN_ENV_VAR, "fixture")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        assert_eq!(
+            take_startup_activation_token_from_environment().as_deref(),
+            Some("fixture")
+        );
+        assert!(take_startup_activation_token_from_environment().is_none());
+        assert_eq!(
+            std::env::var(XDG_ACTIVATION_TOKEN_ENV_VAR).unwrap(),
+            "fixture"
+        );
+    }
 
     #[test]
     fn activation_tokens_retain_independent_request_data() {

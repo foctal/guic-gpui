@@ -64,22 +64,26 @@ where
                     callback,
                 },
             );
-        let this = self.0.clone();
+        let this = Rc::downgrade(&self.0);
 
         let subscription = Subscription {
             unsubscribe: Some(Box::new(move || {
                 dropped.set(true);
 
+                let Some(this) = this.upgrade() else { return };
                 let mut lock = this.borrow_mut();
                 let Some(subscribers) = lock.subscribers.get_mut(&emitter_key) else {
                     return;
                 };
 
                 if let Some(subscribers) = subscribers {
-                    subscribers.remove(&subscriber_id);
+                    let removed = subscribers.remove(&subscriber_id);
                     if subscribers.is_empty() {
                         lock.subscribers.remove(&emitter_key);
                     }
+                    // Dropping a callback can cancel another subscription in this set.
+                    drop(lock);
+                    drop(removed);
                 }
             })),
         };
@@ -122,15 +126,15 @@ where
         };
 
         subscribers.retain(|_, subscriber| {
-            if !subscriber.active.get() {
-                return true;
-            }
-            if subscriber.dropped.get() {
-                return false;
-            }
-            let keep = f(&mut subscriber.callback);
-            keep && !subscriber.dropped.get()
+            !subscriber.dropped.get()
+                && (!subscriber.active.get() || f(&mut subscriber.callback))
+                && !subscriber.dropped.get()
         });
+        // A later callback can cancel one that already ran. Drop its captures
+        // after restoring the map so nested cancellations can find their targets.
+        let _cancelled: Vec<_> = subscribers
+            .extract_if(.., |_, subscriber| subscriber.dropped.get())
+            .collect();
         let mut lock = self.0.borrow_mut();
 
         // Add any new subscribers that were added while invoking the callback.
@@ -203,6 +207,30 @@ impl std::fmt::Debug for Subscription {
 mod tests {
     use super::*;
     use crate::{Global, TestApp};
+
+    #[test]
+    fn nested_cancellation_releases_callbacks_outside_the_borrow() {
+        let set = SubscriberSet::new();
+        let (inner, _) = set.insert(0, None);
+        let (outer, _) = set.insert(0, Some(inner));
+        drop(outer);
+        assert!(set.0.borrow().subscribers.is_empty());
+    }
+
+    #[test]
+    fn later_callback_releases_an_earlier_callback_during_dispatch() {
+        let set = SubscriberSet::new();
+        let capture = Rc::new(());
+        let (first, activate) = set.insert(0, (Some(capture.clone()), None));
+        activate();
+        let (_second, activate) = set.insert(0, (None, Some(first)));
+        activate();
+        set.retain(&0, |(_, handle)| {
+            handle.take();
+            true
+        });
+        assert_eq!(Rc::strong_count(&capture), 1);
+    }
 
     #[test]
     fn test_unsubscribe_during_callback_with_insert() {

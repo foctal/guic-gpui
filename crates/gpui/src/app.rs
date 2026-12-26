@@ -3,7 +3,6 @@ use std::{
     any::{TypeId, type_name},
     cell::{BorrowMutError, Cell, Ref, RefCell, RefMut},
     marker::PhantomData,
-    mem,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -2669,18 +2668,13 @@ impl App {
 
     /// Tell GPUI that an entity has changed and observers of it should be notified.
     pub fn notify(&mut self, entity_id: EntityId) {
-        let window_invalidators = mem::take(
-            self.window_invalidators_by_entity
-                .entry(entity_id)
-                .or_default(),
-        );
-
-        // `window_invalidators_by_entity` is monotonic, so an entry alone
-        // doesn't mean the window is currently rendering the entity. Filter
-        // through `tracked_entities` to keep invalidation tight to windows
-        // that actually display this entity right now.
-        let live_invalidators: SmallVec<[WindowInvalidator; 2]> = window_invalidators
-            .iter()
+        // A late asset completion can notify a view after its last window closed.
+        // Only invalidate windows that still display this entity.
+        let live_invalidators: SmallVec<[WindowInvalidator; 2]> = self
+            .window_invalidators_by_entity
+            .get(&entity_id)
+            .into_iter()
+            .flatten()
             .filter(|(window_id, _)| {
                 self.tracked_entities
                     .get(window_id)
@@ -2699,9 +2693,6 @@ impl App {
                 invalidator.invalidate_view(entity_id, self);
             }
         }
-
-        self.window_invalidators_by_entity
-            .insert(entity_id, window_invalidators);
     }
 
     /// Returns the name for this [`App`].
@@ -3083,6 +3074,16 @@ mod test {
     use std::{cell::RefCell, rc::Rc};
 
     use crate::{AppContext, TestAppContext};
+
+    #[test]
+    fn late_notification_does_not_retain_released_entity() {
+        let cx = TestAppContext::single();
+        let id = cx.update(|cx| cx.new(|_| ()).entity_id());
+        cx.update(|cx| {
+            cx.notify(id);
+            assert!(!cx.window_invalidators_by_entity.contains_key(&id));
+        });
+    }
 
     #[test]
     fn test_gpui_borrow() {

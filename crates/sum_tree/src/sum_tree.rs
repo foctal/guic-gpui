@@ -395,7 +395,8 @@ impl<T: Item> SumTree<T> {
 
     /// A more efficient version of `Cursor::new()` + `Cursor::seek()` + `Cursor::item()`.
     ///
-    /// Only returns the item that exactly has the target match.
+    /// Matches the end of an item with [`Bias::Left`] and its start with [`Bias::Right`].
+    /// On a miss, both positions indicate where the search stopped.
     #[instrument(skip_all)]
     pub fn find_exact<'a, 'slf, D, Target>(
         &'slf self,
@@ -407,18 +408,16 @@ impl<T: Item> SumTree<T> {
         D: Dimension<'slf, T::Summary>,
         Target: SeekTarget<'slf, T::Summary, D>,
     {
-        let tree_end = D::zero(cx).with_added_summary(self.summary(), cx);
-        let comparison = target.cmp(&tree_end, cx);
-        if comparison == Ordering::Greater || (comparison == Ordering::Equal && bias == Bias::Right)
-        {
-            return (tree_end.clone(), tree_end, None);
-        }
-
-        let mut pos = D::zero(cx);
-        return match Self::find_iterate::<_, _, true>(cx, target, bias, &mut pos, self) {
-            Some((item, end)) => (pos, end, Some(item)),
-            None => (pos.clone(), pos, None),
+        let (start, end, item) = self.find(cx, target, bias);
+        let boundary = match bias {
+            Bias::Left => &end,
+            Bias::Right => &start,
         };
+        if target.cmp(boundary, cx) == Ordering::Equal {
+            (start, end, item)
+        } else {
+            (start.clone(), start, None)
+        }
     }
 
     /// A more efficient version of `Cursor::new()` + `Cursor::seek()` + `Cursor::item()`
@@ -441,13 +440,13 @@ impl<T: Item> SumTree<T> {
         }
 
         let mut pos = D::zero(cx);
-        return match Self::find_iterate::<_, _, false>(cx, target, bias, &mut pos, self) {
+        return match Self::find_iterate(cx, target, bias, &mut pos, self) {
             Some((item, end)) => (pos, end, Some(item)),
             None => (pos.clone(), pos, None),
         };
     }
 
-    fn find_iterate<'tree, 'a, D, Target, const EXACT: bool>(
+    fn find_iterate<'tree, 'a, D, Target>(
         cx: <T::Summary as Summary>::Context<'a>,
         target: &Target,
         bias: Bias,
@@ -488,12 +487,8 @@ impl<T: Item> SumTree<T> {
                         child_end.add_summary(item_summary, cx);
 
                         let comparison = target.cmp(&child_end, cx);
-                        let entry_found = if EXACT {
-                            comparison == Ordering::Equal
-                        } else {
-                            comparison == Ordering::Less
-                                || (comparison == Ordering::Equal && bias == Bias::Left)
-                        };
+                        let entry_found = comparison == Ordering::Less
+                            || (comparison == Ordering::Equal && bias == Bias::Left);
                         if entry_found {
                             return Some((item, child_end));
                         }
@@ -1187,6 +1182,8 @@ impl<T: KeyedItem> SumTree<T> {
         removed
     }
 
+    /// Applies a batch of edits. For repeated keys the last insertion wins,
+    /// even if the same batch also removes that key.
     pub fn edit(
         &mut self,
         mut edits: Vec<Edit<T>>,
@@ -1197,7 +1194,16 @@ impl<T: KeyedItem> SumTree<T> {
         }
 
         let mut removed = Vec::new();
-        edits.sort_unstable_by_key(|item| item.key());
+        edits.sort_by_key(|item| item.key());
+        edits.dedup_by(|later, kept| {
+            if later.key() != kept.key() {
+                return false;
+            }
+            if matches!(later, Edit::Insert(_)) {
+                std::mem::swap(later, kept);
+            }
+            true
+        });
 
         *self = {
             let mut cursor = self.cursor::<T::Key>(cx);
@@ -1395,6 +1401,62 @@ mod tests {
     use super::*;
     use rand::{distr::StandardUniform, prelude::*};
     use std::cmp;
+
+    #[test]
+    fn test_find_exact_matches_cursor() {
+        // Items of value 0 have no width in the `Sum` dimension.
+        let tree = SumTree::from_iter([0u8, 3, 0, 5, 1, 0, 0, 2, 7, 1, 1, 0, 4, 0], ());
+        let Sum(total) = tree.extent::<Sum>(());
+        for target in (0..=total + 1).map(Sum) {
+            for bias in [Bias::Left, Bias::Right] {
+                let mut cursor = tree.cursor::<Sum>(());
+                let found = cursor.seek(&target, bias);
+                let start = cursor.start().clone();
+                let expected = match cursor.item() {
+                    Some(item) if found => (start, cursor.end(), Some(item)),
+                    _ => (start.clone(), start, None),
+                };
+                assert_eq!(
+                    tree.find_exact::<Sum, _>((), &target, bias),
+                    expected,
+                    "{target:?} {bias:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_iter_contract() {
+        for len in 0..40u8 {
+            let tree = SumTree::from_iter(0..len, ());
+            for consumed in 0..=len {
+                let mut iter = tree.iter();
+                assert!(iter.by_ref().take(consumed.into()).copied().eq(0..consumed));
+
+                let remaining = usize::from(len - consumed);
+                let (lower, upper) = iter.size_hint();
+                assert!(lower <= remaining);
+                assert!(upper.is_none_or(|upper| upper >= remaining));
+                assert_eq!(iter.last().copied(), (consumed..len).last());
+            }
+
+            let mut iter = tree.iter();
+            assert_eq!(iter.by_ref().count(), len.into());
+            assert_eq!(iter.next(), None);
+            assert_eq!(iter.next(), None);
+            assert_eq!(iter.size_hint(), (0, Some(0)));
+            assert_eq!(iter.last(), None);
+        }
+    }
+
+    #[test]
+    fn suffix_includes_first_item_after_moving_before_start() {
+        let tree = SumTree::from_iter(1u8..20, ());
+        let mut cursor = tree.cursor::<Count>(());
+        cursor.next();
+        cursor.prev();
+        assert_eq!(cursor.suffix().items(()), tree.items(()));
+    }
 
     #[test]
     fn test_extend_and_push_tree() {

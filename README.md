@@ -11,16 +11,16 @@ started as a fork of Zed's GPUI.
 
 ```toml
 [dependencies]
-gpui = { package = "guic-gpui", version = "0.7.0" }
+gpui = { package = "guic-gpui", version = "0.8.0" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-gpui_platform = { package = "guic-gpui-platform", version = "0.7.0", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
+gpui_platform = { package = "guic-gpui-platform", version = "0.8.0", features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = { package = "guic-gpui-platform", version = "0.7.0", features = ["font-kit"] }
+gpui_platform = { package = "guic-gpui-platform", version = "0.8.0", features = ["font-kit"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-gpui_platform = { package = "guic-gpui-platform", version = "0.7.0" }
+gpui_platform = { package = "guic-gpui-platform", version = "0.8.0" }
 ```
 
 ## Building and examples
@@ -36,6 +36,10 @@ Use Rust 1.95 or later. This repository pins Rust 1.95.0 for development.
 
 Run the desktop example with `cargo run -p guic-gpui-examples`.
 The [WebAssembly backend](crates/gpui_web/README.md) is experimental.
+
+On Wayland, GPUI consumes the startup activation token once and leaves the
+process environment unchanged. When launching your own child processes, use
+`Command::env_remove("XDG_ACTIVATION_TOKEN")` unless passing a fresh token.
 
 ## Clipboard integration
 
