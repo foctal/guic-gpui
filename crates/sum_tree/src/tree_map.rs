@@ -109,12 +109,16 @@ impl<K: Clone + Ord, V: Clone> TreeMap<K, V> {
         removed
     }
 
+    /// Removes keys in `[start, end)`. Empty and reversed ranges leave the map unchanged.
     pub fn remove_range(&mut self, start: &impl MapSeekTarget<K>, end: &impl MapSeekTarget<K>) {
         let start = MapSeekTargetAdaptor(start);
         let end = MapSeekTargetAdaptor(end);
         let mut cursor = self.0.cursor::<MapKeyRef<'_, K>>(());
         let mut new_tree = cursor.slice(&start, Bias::Left);
-        cursor.seek(&end, Bias::Left);
+        if end.cmp(cursor.start(), ()).is_lt() {
+            return;
+        }
+        cursor.seek_forward(&end, Bias::Left);
         new_tree.append(cursor.suffix(), ());
         drop(cursor);
         self.0 = new_tree;
@@ -359,6 +363,22 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reversed_removal_preserves_all_entries() {
+        let mut map = TreeMap::default();
+        map.extend((0..20).map(|i| (i, i)));
+        map.remove_range(&16, &3);
+        assert!(map.iter().map(|(k, _)| *k).eq(0..20));
+    }
+
+    #[test]
+    fn batch_replaces_repeated_keys() {
+        let mut map = TreeMap::default();
+        map.insert(2, "old");
+        map.extend([(2, "a"), (1, "b"), (2, "c"), (1, "d")]);
+        assert!(map.iter().eq([(&1, &"d"), (&2, &"c")]));
+    }
 
     #[test]
     fn test_basic() {
