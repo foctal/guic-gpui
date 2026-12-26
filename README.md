@@ -37,6 +37,10 @@ Use Rust 1.95 or later. This repository pins Rust 1.95.0 for development.
 Run the desktop example with `cargo run -p guic-gpui-examples`.
 The [WebAssembly backend](crates/gpui_web/README.md) is experimental.
 
+On Wayland, GPUI consumes the startup activation token once and leaves the
+process environment unchanged. When launching your own child processes, use
+`Command::env_remove("XDG_ACTIVATION_TOKEN")` unless passing a fresh token.
+
 ## Clipboard integration
 
 See [asynchronous text clipboard](docs/text-clipboard.md) for nonblocking desktop

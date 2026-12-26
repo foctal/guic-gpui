@@ -342,6 +342,7 @@ impl<P: LinuxClient + 'static> Platform for LinuxPlatform<P> {
             reason = "We are restarting ourselves, using std command thus is fine"
         )]
         let restart_process = new_std_command("/usr/bin/env")
+            .env_remove("XDG_ACTIVATION_TOKEN")
             .arg("bash")
             .arg("-c")
             .arg(script)
@@ -562,6 +563,7 @@ impl<P: LinuxClient + 'static> Platform for LinuxPlatform<P> {
                     reason = "running on a background thread, so blocking is fine"
                 )]
                 new_std_command("xdg-open")
+                    .env_remove("XDG_ACTIVATION_TOKEN")
                     .arg(path)
                     .status()
                     .context("invoking xdg-open")
@@ -803,6 +805,8 @@ pub(super) fn open_uri_internal(
                 for mut command in open::commands(uri.to_string()) {
                     if let Some(token) = activation_token.as_ref() {
                         command.env("XDG_ACTIVATION_TOKEN", token);
+                    } else {
+                        command.env_remove("XDG_ACTIVATION_TOKEN");
                     }
                     let program = format!("{:?}", command.get_program());
                     match smol::process::Command::from(command).spawn() {
@@ -860,11 +864,22 @@ pub(super) fn reveal_path_internal(
                     Ok(_) => return,
                     Err(e) => log::error!("Failed to open with dbus: {}", e),
                 }
-                if path.is_dir() {
-                    open::that_detached(path).log_err();
+                let directory = if path.is_dir() {
+                    path.as_path()
                 } else {
-                    open::that_detached(path.parent().unwrap_or(Path::new(""))).log_err();
+                    path.parent().unwrap_or(Path::new(""))
+                };
+                for mut command in open::commands(directory) {
+                    command.env_remove("XDG_ACTIVATION_TOKEN");
+                    if smol::process::Command::from(command)
+                        .status()
+                        .await
+                        .is_ok_and(|status| status.success())
+                    {
+                        return;
+                    }
                 }
+                log::error!("Failed to open directory with system handlers");
             }
         })
         .detach();
