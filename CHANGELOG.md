@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.8.0] - 2026-12-26
 
 - Read the Wayland startup token once without modifying the host environment.
   Exclude it from child commands launched by the Linux backend.
