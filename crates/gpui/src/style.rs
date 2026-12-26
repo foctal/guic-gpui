@@ -610,9 +610,9 @@ impl Hash for HighlightStyle {
         self.background_color.hash(state);
         self.underline.hash(state);
         self.strikethrough.hash(state);
-        state.write_u32(u32::from_be_bytes(
-            self.fade_out.map(|f| f.to_be_bytes()).unwrap_or_default(),
-        ));
+        self.fade_out
+            .map(crate::geometry::canonical_float_bits)
+            .hash(state);
     }
 }
 

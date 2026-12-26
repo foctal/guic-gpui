@@ -47,6 +47,9 @@ pub const SUBPIXEL_VARIANTS_X: u8 = 4;
 /// Number of subpixel glyph variants along the Y axis.
 pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
 
+// Zoom and font size changes generate distinct keys for the same glyph.
+const MAX_RASTER_BOUNDS: usize = 1 << 16;
+
 /// The GPUI text rendering sub system.
 pub struct TextSystem {
     platform_text_system: Arc<dyn PlatformTextSystem>,
@@ -100,10 +103,15 @@ impl TextSystem {
 
     /// Add a font's data to the text system.
     pub fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
-        self.platform_text_system.add_fonts(fonts)
+        self.platform_text_system.add_fonts(fonts)?;
+        self.font_ids_by_font.write().clear();
+        self.font_metrics.write().clear();
+        self.raster_bounds.write().clear();
+        self.wrapper_pool.lock().clear();
+        Ok(())
     }
 
-    /// Get the FontId for the configure font family and style.
+    /// Gets the font ID for the requested family and style.
     fn font_id(&self, font: &Font) -> Result<FontId> {
         fn clone_font_id_result(font_id: &Result<FontId>) -> Result<FontId> {
             match font_id {
@@ -322,12 +330,18 @@ impl TextSystem {
 
     /// Get the rasterized size and location of a specific, rendered glyph.
     pub(crate) fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        if let Some(bounds) = self.raster_bounds.read().get(params) {
+            return Ok(*bounds);
+        }
         let raster_bounds = self.raster_bounds.upgradable_read();
         if let Some(bounds) = raster_bounds.get(params) {
             Ok(*bounds)
         } else {
             let mut raster_bounds = RwLockUpgradableReadGuard::upgrade(raster_bounds);
             let bounds = self.platform_text_system.glyph_raster_bounds(params)?;
+            if raster_bounds.len() >= MAX_RASTER_BOUNDS {
+                raster_bounds.clear();
+            }
             raster_bounds.insert(params.clone(), bounds);
             Ok(bounds)
         }
@@ -907,7 +921,7 @@ impl Default for FontWeight {
 
 impl Hash for FontWeight {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        state.write_u32(u32::from_be_bytes(self.0.to_be_bytes()));
+        state.write_u32(crate::geometry::canonical_float_bits(self.0));
     }
 }
 
@@ -1037,9 +1051,9 @@ impl Hash for RenderGlyphParams {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.font_id.0.hash(state);
         self.glyph_id.0.hash(state);
-        self.font_size.0.to_bits().hash(state);
+        self.font_size.hash(state);
         self.subpixel_variant.hash(state);
-        self.scale_factor.to_bits().hash(state);
+        crate::geometry::canonical_float_bits(self.scale_factor).hash(state);
         self.is_emoji.hash(state);
         self.subpixel_rendering.hash(state);
         self.dilation.hash(state);
@@ -1222,5 +1236,34 @@ mod line_wrapper_pool_tests {
         drop(text_system);
 
         assert!(weak_text_system.upgrade().is_none());
+    }
+}
+
+#[cfg(test)]
+mod glyph_cache_tests {
+    use super::*;
+
+    #[test]
+    fn raster_bounds_are_bounded_and_invalidated_when_fonts_change() {
+        let system = TextSystem::new(Arc::new(crate::NoopTextSystem::new()));
+        let mut params = RenderGlyphParams {
+            font_id: FontId(1),
+            glyph_id: GlyphId(0),
+            font_size: px(14.),
+            subpixel_variant: Point::default(),
+            scale_factor: 1.,
+            is_emoji: false,
+            subpixel_rendering: false,
+            dilation: 0,
+        };
+        for index in 0..=MAX_RASTER_BOUNDS {
+            params.glyph_id = GlyphId(index as u32);
+            system.raster_bounds(&params).expect("raster bounds");
+        }
+        assert_eq!(system.raster_bounds.read().len(), 1);
+        system.resolve_font(&font("Test"));
+        system.add_fonts(Vec::new()).expect("install fonts");
+        assert!(system.font_ids_by_font.read().is_empty());
+        assert!(system.raster_bounds.read().is_empty());
     }
 }

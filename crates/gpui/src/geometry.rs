@@ -2893,6 +2893,11 @@ impl Pixels {
     }
 }
 
+// Hash both representations of zero alike, as required by f32 equality.
+pub(crate) fn canonical_float_bits(value: f32) -> u32 {
+    if value == 0.0 { 0 } else { value.to_bits() }
+}
+
 impl Eq for Pixels {}
 
 impl PartialOrd for Pixels {
@@ -2903,13 +2908,15 @@ impl PartialOrd for Pixels {
 
 impl Ord for Pixels {
     fn cmp(&self, other: &Self) -> cmp::Ordering {
-        self.0.total_cmp(&other.0)
+        self.0
+            .partial_cmp(&other.0)
+            .unwrap_or_else(|| self.0.total_cmp(&other.0))
     }
 }
 
 impl std::hash::Hash for Pixels {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.0.to_bits().hash(state);
+        canonical_float_bits(self.0).hash(state);
     }
 }
 
@@ -3137,7 +3144,9 @@ impl PartialOrd for ScaledPixels {
 
 impl Ord for ScaledPixels {
     fn cmp(&self, other: &Self) -> cmp::Ordering {
-        self.0.total_cmp(&other.0)
+        self.0
+            .partial_cmp(&other.0)
+            .unwrap_or_else(|| self.0.total_cmp(&other.0))
     }
 }
 
@@ -4014,6 +4023,19 @@ mod tests {
                 Bounds::centered_at(visible.center(), small)
             );
         });
+    }
+
+    #[test]
+    fn signed_zero_is_one_pixel_coordinate() {
+        assert_eq!(px(-0.).cmp(&px(0.)), cmp::Ordering::Equal);
+        assert_eq!(
+            ScaledPixels(-0.).cmp(&ScaledPixels(0.)),
+            cmp::Ordering::Equal
+        );
+        assert_eq!(crate::hash(&px(-0.)), crate::hash(&px(0.)));
+        let left = Bounds::new(point(px(-1.), px(0.)), size(px(1.), px(1.)));
+        let right = Bounds::new(point(px(-0.), px(0.)), size(px(1.), px(1.)));
+        assert!(!left.intersects(&right));
     }
 
     #[test]
