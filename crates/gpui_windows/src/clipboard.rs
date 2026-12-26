@@ -361,8 +361,8 @@ fn read_image(format: u32) -> Option<ClipboardEntry> {
 }
 
 fn read_files() -> Option<ClipboardEntry> {
-    let locked = get_clipboard_data(CF_HDROP.0 as u32)?;
-    let hdrop = HDROP(locked.ptr as *mut _);
+    // SAFETY: The caller keeps the clipboard open while DragQueryFileW reads the handle.
+    let hdrop = HDROP(unsafe { GetClipboardData(CF_HDROP.0 as u32) }.ok()?.0);
     let mut filenames = Vec::new();
     with_file_names(hdrop, |name| filenames.push(std::path::PathBuf::from(name)));
     Some(ClipboardEntry::ExternalPaths(ExternalPaths(
@@ -386,7 +386,8 @@ fn convert_dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
             1u32 << bit_count
         } else {
             colors_used
-        }) * 4
+        })
+        .checked_mul(4)?
     } else if compression == 3 && header_size == 40 {
         // Only BITMAPINFOHEADER stores BI_BITFIELDS masks after the header.
         // Extended headers already include the masks in their declared size.
@@ -395,8 +396,13 @@ fn convert_dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
         0
     };
 
-    let pixel_offset = 14 + header_size + color_table_size;
-    let file_size = 14 + dib.len() as u32;
+    let pixel_offset = 14u32
+        .checked_add(header_size)?
+        .checked_add(color_table_size)?;
+    let file_size = 14u32.checked_add(u32::try_from(dib.len()).ok()?)?;
+    if header_size < 40 || pixel_offset > file_size {
+        return None;
+    }
 
     let mut bmp = Vec::with_capacity(file_size as usize);
     bmp.extend_from_slice(b"BM");
@@ -498,6 +504,17 @@ impl Drop for LockedGlobal {
 #[cfg(test)]
 mod tests {
     use super::convert_dib_to_bmp;
+
+    #[test]
+    fn rejects_invalid_header_and_palette_lengths() {
+        for (header, colors) in [(u32::MAX, 1u32), (40, u32::MAX), (40, 2), (12, 1)] {
+            let mut dib = [0u8; 44];
+            dib[..4].copy_from_slice(&header.to_le_bytes());
+            dib[14..16].copy_from_slice(&8u16.to_le_bytes());
+            dib[32..36].copy_from_slice(&colors.to_le_bytes());
+            assert!(convert_dib_to_bmp(&dib).is_none());
+        }
+    }
 
     #[test]
     fn bitfields_dib_decodes_with_info_v4_and_v5_headers() {
